@@ -31,7 +31,7 @@ jobs:
     - name: Report build errors
       if: failure()
       run: |
-        grep -E '^e: |error:|What went wrong|^> ' build.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done
+        grep -E '^e: |error:|ERROR|What went wrong' -A3 build.log | grep -v '^> Task' | head -9 | while IFS= read -r line; do echo "::error::$line"; done
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
