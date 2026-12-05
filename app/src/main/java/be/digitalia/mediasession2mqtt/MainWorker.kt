@@ -64,7 +64,7 @@ class MainWorker(
     private val playbackStateFlow: Flow<MQTTPlaybackState> =
         currentMediaControllerDetector.currentMediaController.flatMapLatest { mediaController ->
             when (mediaController) {
-                null -> flowOf(MQTTPlaybackState.Idle)
+                null -> flowOf<MQTTPlaybackState>(MQTTPlaybackState.Idle)
                 else -> mediaController.playbackStateFlow
                     .distinctUntilChanged { old, new ->
                         // Only report playback state changes or drifting positions while playing
@@ -72,7 +72,7 @@ class MainWorker(
                         val newState = new?.state ?: PlaybackState.STATE_NONE
                         oldState == newState && abs(getPlayingPositionDrift(old, new)) < POSITION_DRIFT_THRESHOLD_MILLIS
                     }
-                    .transformLatest { state ->
+                    .transformLatest<PlaybackState?, MQTTPlaybackState> { state ->
                         if (state == null) return@transformLatest
                         val mqttState = state.toMQTTPlaybackStateOrNull() ?: return@transformLatest
                         emit(mqttState)
