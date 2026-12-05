@@ -2,6 +2,7 @@ package be.digitalia.mediasession2mqtt.mqttmediaplayer
 
 import android.media.MediaMetadata
 import android.media.session.PlaybackState
+import android.os.SystemClock
 
 /**
  * Convert the MediaSession state to a simplified MQTT state.
@@ -68,4 +69,16 @@ fun MediaMetadata?.toMediaDurationInMillis(): String {
     }
     val duration = getLong(MediaMetadata.METADATA_KEY_DURATION)
     return if (duration > 0L) duration.toString() else ""
+}
+
+/**
+ * Estimate the current position while playing, from the last reported position, its update time
+ * and the playback speed. Returns the reported position as-is if it can't be estimated.
+ */
+fun PlaybackState.getEstimatedPosition(nowElapsedRealtime: Long = SystemClock.elapsedRealtime()): Long {
+    if (state != PlaybackState.STATE_PLAYING || position == PlaybackState.PLAYBACK_POSITION_UNKNOWN || lastPositionUpdateTime <= 0L) {
+        return position
+    }
+    val elapsed = nowElapsedRealtime - lastPositionUpdateTime
+    return maxOf(0L, position + (elapsed * playbackSpeed).toLong())
 }

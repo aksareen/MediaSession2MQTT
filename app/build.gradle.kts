@@ -12,13 +12,15 @@ android {
         minSdk = 22
         targetSdk = 37
         versionCode = 2200116
-        versionName = "1.1.6"
+        versionName = "1.1.6-cmd"
 
         androidResources.localeFilters += listOf("en")
     }
 
     buildTypes {
         release {
+            // Fork: sign with the debug key so the CI-built APK installs without a private keystore
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

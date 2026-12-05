@@ -6,13 +6,18 @@ import be.digitalia.mediasession2mqtt.connectivity.ConnectivityChecker
 import be.digitalia.mediasession2mqtt.homeassistant.Sensor
 import be.digitalia.mediasession2mqtt.homeassistant.createSensorDiscoveryConfiguration
 import be.digitalia.mediasession2mqtt.mediasession.CurrentMediaControllerDetector
+import be.digitalia.mediasession2mqtt.mediasession.MediaCommand
+import be.digitalia.mediasession2mqtt.mediasession.execute
 import be.digitalia.mediasession2mqtt.mediasession.metadataFlow
 import be.digitalia.mediasession2mqtt.mediasession.playbackStateFlow
+import be.digitalia.mediasession2mqtt.mqtt.KMQTTSubscriber
+import be.digitalia.mediasession2mqtt.mqtt.MQTTConnectionSettings
 import be.digitalia.mediasession2mqtt.mqtt.MQTTPublishClient
 import be.digitalia.mediasession2mqtt.mqtt.MQTTQoSLevel
 import be.digitalia.mediasession2mqtt.mqtt.tryConnectAndPublish
 import be.digitalia.mediasession2mqtt.mqttmediaplayer.MQTTMediaMetadata
 import be.digitalia.mediasession2mqtt.mqttmediaplayer.MQTTPlaybackState
+import be.digitalia.mediasession2mqtt.mqttmediaplayer.getEstimatedPosition
 import be.digitalia.mediasession2mqtt.mqttmediaplayer.getPlayingPositionDrift
 import be.digitalia.mediasession2mqtt.mqttmediaplayer.toMQTTPlaybackStateOrNull
 import be.digitalia.mediasession2mqtt.mqttmediaplayer.toMediaDurationInMillis
@@ -36,7 +41,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.fold
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -67,7 +72,19 @@ class MainWorker(
                         val newState = new?.state ?: PlaybackState.STATE_NONE
                         oldState == newState && abs(getPlayingPositionDrift(old, new)) < POSITION_DRIFT_THRESHOLD_MILLIS
                     }
-                    .mapNotNull { it?.toMQTTPlaybackStateOrNull() }
+                    .transformLatest { state ->
+                        if (state == null) return@transformLatest
+                        val mqttState = state.toMQTTPlaybackStateOrNull() ?: return@transformLatest
+                        emit(mqttState)
+                        // While playing, re-publish the estimated position periodically so that
+                        // consumers (e.g. a Home Assistant slider) can show progress
+                        if (mqttState is MQTTPlaybackState.Playing && mqttState.positionInMillis >= 0L) {
+                            while (true) {
+                                delay(PLAYING_POSITION_REFRESH_INTERVAL_MILLIS)
+                                emit(MQTTPlaybackState.Playing(state.getEstimatedPosition()))
+                            }
+                        }
+                    }
             }
         }.buffer(Channel.RENDEZVOUS)
 
@@ -102,6 +119,7 @@ class MainWorker(
                                 launch { publishApplicationId(client, qosLevel, deviceId) }
                                 launch { publishPlaybackState(client, qosLevel, deviceId) }
                                 launch { publishMediaMetadata(client, qosLevel, deviceId) }
+                                launch { listenToCommands(connectionSettings, qosLevel, deviceId) }
                             }
                         }
                     } finally {
@@ -200,6 +218,42 @@ class MainWorker(
         }
     }
 
+    /**
+     * Receive commands on "command" (play, pause, play_pause, stop, next, previous)
+     * and absolute seek positions in milliseconds on "seek", and apply them to the current session.
+     */
+    private suspend fun listenToCommands(
+        connectionSettings: MQTTConnectionSettings,
+        qosLevel: MQTTQoSLevel,
+        deviceId: Int
+    ) {
+        val commandTopic = "$ROOT_TOPIC/$deviceId/$COMMAND_SUB_TOPIC"
+        val seekTopic = "$ROOT_TOPIC/$deviceId/$SEEK_SUB_TOPIC"
+        // Messages arrive on the MQTT thread and are applied in order on the main thread
+        val commands = Channel<MediaCommand>(COMMANDS_BUFFER_CAPACITY)
+        coroutineScope {
+            launch {
+                KMQTTSubscriber(connectionSettings).subscribe(qosLevel, listOf(commandTopic, seekTopic)) { topic, payload ->
+                    val command = when (topic) {
+                        commandTopic -> MediaCommand.fromCommandPayload(payload)
+                        seekTopic -> MediaCommand.fromSeekPayload(payload)
+                        else -> null
+                    }
+                    if (command != null) {
+                        commands.trySend(command)
+                    }
+                }
+            }
+            for (command in commands) {
+                try {
+                    currentMediaControllerDetector.currentMediaController.value?.execute(command)
+                } catch (_: Exception) {
+                    // The session may have been released in the meantime
+                }
+            }
+        }
+    }
+
     fun start() {
         coroutineScope.launch {
             monitorSettings()
@@ -218,6 +272,8 @@ class MainWorker(
     companion object {
         private const val POSITION_DRIFT_THRESHOLD_MILLIS = 1000L
         private const val AUTO_REBIND_SERVICE_DELAY_MILLIS = 2000L
+        private const val PLAYING_POSITION_REFRESH_INTERVAL_MILLIS = 5000L
+        private const val COMMANDS_BUFFER_CAPACITY = 64
 
         private const val ROOT_TOPIC = "mediaSession"
         private const val APPLICATION_ID_SUB_TOPIC = "applicationId"
@@ -225,6 +281,8 @@ class MainWorker(
         private const val PLAYBACK_POSITION_SUB_TOPIC = "playbackPosition"
         private const val MEDIA_TITLE_SUB_TOPIC = "mediaTitle"
         private const val MEDIA_DURATION_SUB_TOPIC = "mediaDuration"
+        private const val COMMAND_SUB_TOPIC = "command"
+        private const val SEEK_SUB_TOPIC = "seek"
 
         private const val HASS_ROOT_TOPIC = "homeassistant"
         private val HASS_SENSORS = listOf(
