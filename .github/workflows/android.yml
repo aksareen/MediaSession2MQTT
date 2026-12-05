@@ -7,6 +7,9 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
 
@@ -38,3 +41,8 @@ jobs:
         name: app-release
         path: app/build/outputs/apk/release/*.apk
         if-no-files-found: error
+    - name: Publish APK as release
+      if: github.event_name != 'pull_request'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh release create "build-${{ github.run_number }}" app/build/outputs/apk/release/*.apk --target "${{ github.sha }}" --title "Build ${{ github.run_number }}" --notes "CI build of ${{ github.sha }}"
