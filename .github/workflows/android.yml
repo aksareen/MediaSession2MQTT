@@ -25,7 +25,13 @@ jobs:
         cache-provider: basic
         validate-wrappers: true
     - name: Build with Gradle
-      run: ./gradlew clean assembleRelease
+      run: |
+        set -o pipefail
+        ./gradlew clean assembleRelease 2>&1 | tee build.log
+    - name: Report build errors
+      if: failure()
+      run: |
+        grep -E '^e: |error:|What went wrong|^> ' build.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
